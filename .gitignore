@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local webhook captures from scripts/webhook_listener.py (may contain real payment data)
+captures/
+.DS_Store

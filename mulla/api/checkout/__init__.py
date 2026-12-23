@@ -1,0 +1,1 @@
+"""Checkout: hosted payment sessions"""
