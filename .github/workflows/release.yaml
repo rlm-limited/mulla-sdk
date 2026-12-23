@@ -1,40 +1,90 @@
 name: Release
+
+# Push a tag like v0.2.0 to publish. The release is only created if tests and lint pass, the tag matches the
+# package version, and the built wheel installs and imports in a clean environment.
 on:
   push:
     tags:
-      - "*"
+      - "v*"
+
+permissions:
+  contents: read
 
 jobs:
-  release:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write # Needed for creating releases
-
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # Fetch all history for changelog generation
 
-      - name: Set up Python
-        uses: actions/setup-python@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.12.11"
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
 
-      - name: Install uv and dependencies
+      - name: Install dependencies (from uv.lock)
+        run: uv sync --locked
+
+      - name: Lint
         run: |
-          pip install uv
-          uv sync
-          uv pip install -r pyproject.toml
+          uv run ruff check .
+          uv run ruff format --check .
 
-      - name: Get the latest tag
-        id: get_tag
-        run: echo "TAG=$(git describe --tags --abbrev=0)" >> $GITHUB_ENV
+      # Live tests skip themselves: no Mulla credentials are configured in CI.
+      - name: Test
+        run: uv run pytest -q
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
+  release:
+    name: Build and publish release
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
         with:
-          body: ${{ env.CHANGELOG }}
-          files: |
-            "input-${{ env.TAG }}.zip"
-          draft: false
+          python-version: "3.12"
+
+      - name: Check the tag matches the package version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PYPROJECT=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          MODULE=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('mulla/_version.py').read()).group(1))")
+          echo "tag=$TAG pyproject=$PYPROJECT mulla/_version.py=$MODULE"
+          if [ "$TAG" != "$PYPROJECT" ] || [ "$TAG" != "$MODULE" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pyproject.toml ($PYPROJECT) and mulla/_version.py ($MODULE)"
+            exit 1
+          fi
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Smoke-test the wheel in a clean environment
+        run: |
+          uv venv /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python dist/*.whl
+          cd /tmp
+          /tmp/smoke/bin/python -c "
+          import mulla
+          from mulla.api.charges import initiate_charge, get_charge
+          from mulla.models import InitiateChargeBody
+          assert mulla.__version__ == '${GITHUB_REF_NAME#v}', mulla.__version__
+          assert mulla.normalize_msisdn('0788123456') == '+250788123456'
+          print('mulla', mulla.__version__, 'installed and imported OK')
+          "
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
+          draft: false

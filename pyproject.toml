@@ -1,6 +1,6 @@
 [project]
 name = "mulla-sdk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Mulla payment gateway API client for Python"
 readme = "README.md"
 requires-python = ">=3.12"
